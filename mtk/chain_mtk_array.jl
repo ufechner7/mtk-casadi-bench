@@ -4,7 +4,7 @@
 #
 # This is a hand-written Julia kernel inside an MTK wrapper, with a sparse ForwardDiff Jacobian.
 # MTK gets two array equations, D(position) ~ velocity and D(velocity) ~ acceleration(position,
-# velocity), where acceleration is a registered Julia function that walks the links once. MTK
+# velocity), where acceleration is a registered Julia function that evaluates each pull once. MTK
 # does not see inside it. The Jacobian is pull_jacobian below, the ForwardDiff Jacobian of one
 # link's pull, assembled into a nearest-neighbour pattern built from the chain topology; MTK
 # generates no Jacobian. So these runs do not measure MTK's symbolic Jacobian generation, as the
@@ -35,22 +35,34 @@ end
 
 function acceleration(position, velocity)
     n = size(position, 1)
-    result = similar(position)
-    prev_pos = prev_vel = zero(SVector{3, eltype(result)})
-    prev_pull = zero(prev_pos)
-    @inbounds for k in 1:n
-        pos = SVector(position[k, 1], position[k, 2], position[k, 3])
-        vel = SVector(velocity[k, 1], velocity[k, 2], velocity[k, 3])
-        _, unit, tension = link_geometry(pos - prev_pos, vel - prev_vel)
-        pull = (tension / MASS) * unit
-        if k > 1
-            acc = pull - prev_pull
-            result[k - 1, 1], result[k - 1, 2], result[k - 1, 3] = acc[1], acc[2], acc[3] + GRAVITY
-        end
-        prev_pos, prev_vel, prev_pull = pos, vel, pull
+    # Round only the final acceleration when two large pulls nearly cancel.
+    T = promote_type(eltype(position), eltype(velocity), typeof(MASS))
+    result = similar(position, T)
+    p = SVector(position[1, 1], position[1, 2], position[1, 3])
+    v = SVector(velocity[1, 1], velocity[1, 2], velocity[1, 3])
+    _, unit, tension = link_geometry(p, v)
+    result[1, 1], result[1, 2], result[1, 3] = (tension / MASS) * unit
+    # Independent pulls first, then take adjacent differences in the same buffer.
+    @inbounds @simd ivdep for k in 2:n
+        x = position[k, 1] - position[k - 1, 1]
+        y = position[k, 2] - position[k - 1, 2]
+        z = position[k, 3] - position[k - 1, 3]
+        vx = velocity[k, 1] - velocity[k - 1, 1]
+        vy = velocity[k, 2] - velocity[k - 1, 2]
+        vz = velocity[k, 3] - velocity[k - 1, 3]
+        _, direction, t = link_geometry(SVector(x, y, z), SVector(vx, vy, vz))
+        result[k, 1], result[k, 2], result[k, 3] = (t / MASS) * direction
     end
-    @inbounds result[n, 1], result[n, 2], result[n, 3] = -prev_pull[1], -prev_pull[2], GRAVITY - prev_pull[3]
-    return result
+    @inbounds for d in 1:3
+        for k in 1:(n - 1)
+            result[k, d] = result[k + 1, d] - result[k, d]
+        end
+        result[n, d] = -result[n, d]
+    end
+    @inbounds @simd for i in 1:n
+        result[i, 3] += GRAVITY
+    end
+    return T === eltype(position) ? result : copyto!(similar(position), result)
 end
 
 """The size of a matrix, symbolic or not; an error if its shape is not known, which the code made
@@ -165,7 +177,9 @@ function chain_array_problem(n; system = chain_kernel_system)
     sys = system(n)
     nodes = [k + (field - 1) * n for field in 1:6, k in 1:n]
     proto, jac = chain_pattern(nodes)
-    residual = DAEFunction{true}(sys)
+    # Fuse the derivative terms into the two output views. The registered link
+    # kernel still evaluates once and the symbolic reference uses its usual lowering.
+    residual = DAEFunction{true}(sys; fuse_broadcasts = system === chain_kernel_system)
     jac_u = (J, du, u, p, t) -> jac(J, du, u, p, 0.0, t)
     jac_du = (J, du, u, p, t) -> derivative_jacobian!(J, jac.diagonal)
     f = DAEFunction{true}(residual.f; jac, jac_u, jac_du, jac_prototype = proto, sys, observed = residual.observed)

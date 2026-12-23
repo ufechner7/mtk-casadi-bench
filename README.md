@@ -54,8 +54,10 @@ writes the chain as a DAE and solves it with `DNordsieckBDF`:
 
     julia --project=mtk mtk/chain_mtk_array.jl [masses] [block|klu]
 
-MTK gets two array equations; the acceleration is a registered Julia function that walks the
-links once, and MTK does not see inside it. Each link's Jacobian comes from ForwardDiff and is
+MTK fuses the derivative terms of both array equations into the residual output with
+`fuse_broadcasts = true`. The registered Julia acceleration function computes
+each link pull independently, then takes adjacent differences in the same result
+buffer. Each link's Jacobian comes from ForwardDiff and is
 added into a nearest-neighbour pattern built from the chain topology. The tests in
 `mtk/test_chain_mtk_array.jl` check the kernel against the same force balance written as
 symbolic broadcasts over shifted slices, kept as array equations by `complete`. MTK generates no
@@ -63,9 +65,10 @@ Jacobian, so these runs do not measure what the other `mtk_*` variants measure, 
 does not grow with N. `mtk_array` (block LU) is in the plot and the tables of [Results](#results).
 
 `mtk/chain_mtk_link.jl` is a sketch of the same model with the link written once in symbols, as
-`chain.py` writes it for CasADi: Symbolics generates the link's pull and its 3×6 Jacobian, and the
-rest is that of `mtk/chain_mtk_array.jl`. It is not in `bin/bench` yet; how it compares with
-CasADi's approach, and its first timings, are in [docs/symbolic-link/](docs/symbolic-link/README.md).
+`chain.py` writes it for CasADi. Symbolics generates the link's pull and its 3×6 Jacobian.
+The sketch shares the chain topology and block solver. It retains the original streaming
+force loop and default broadcast lowering. See [docs/symbolic-link/](docs/symbolic-link/README.md)
+for its first timings and a comparison with CasADi. It is not in `bin/bench` yet.
 
 ## Results
 

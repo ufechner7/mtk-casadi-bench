@@ -83,3 +83,53 @@ end
     @test SciMLBase.successful_retcode(klu)
     @test block.u[end] ≈ klu.u[end] rtol = 1.0e-5
 end
+
+@testset "Generated residual fuses the derivative terms" begin
+    n = 320
+    prob, _ = chain_array_problem(n)
+    rng = MersenneTwister(32)
+    u = prob.u0 + randn(rng, 6n) / 10
+    du = randn(rng, 6n)
+    expected, actual = similar(u), similar(u)
+    original = DAEFunction{true}(prob.f.sys; fuse_broadcasts = false)
+    original(expected, du, u, prob.p, 0.0)
+    prob.f(actual, du, u, prob.p, 0.0)
+    @test actual == expected
+    # The link kernel allocates one n×3 matrix. Allow another matrix for overhead.
+    @test (@allocated prob.f(actual, du, u, prob.p, 0.0)) < sizeof(u)
+end
+
+@testset "Two-pass acceleration agrees with scattering each spring force" begin
+    rng = MersenneTwister(78)
+    for n in (1, 2, 7, 9, 20, 80, 320, 1280)
+        p, v = randn(rng, n, 3), randn(rng, n, 3)
+        expected = zeros(n, 3)
+        previous = zero(SVector{6, Float64})
+        for i in 1:n
+            current = SVector(p[i, 1], p[i, 2], p[i, 3], v[i, 1], v[i, 2], v[i, 3])
+            force = link_pull(current - previous)
+            expected[i, :] .-= force
+            if i > 1
+                expected[i - 1, :] .+= force
+            end
+            previous = current
+        end
+        expected[:, 3] .+= GRAVITY
+        @test acceleration(p, v) ≈ expected
+    end
+end
+
+@testset "Small damping survives cancellation of Float32 pulls" begin
+    p = Float32[1.5 0 0; 3 0 0]
+    v = zeros(Float32, 2, 3)
+    v[2, 1] = 1.0f-6
+    expected = (DAMPING / MASS) * v[2, 1]
+    a = acceleration(p, v)
+    @test eltype(a) === Float32
+    @test a[1, 1] ≈ expected rtol = eps(Float32)
+    prob, _ = chain_array_problem(2)
+    u = [vec(p); vec(v)]
+    F = similar(u)
+    prob.f(F, zero(u), u, prob.p, 0.0f0)
+    @test F[7] ≈ expected rtol = eps(Float32)
+end

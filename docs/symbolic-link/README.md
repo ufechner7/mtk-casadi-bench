@@ -1,7 +1,8 @@
 # A symbolic link kernel for MTK
 
-`mtk/chain_mtk_link.jl` is a sketch. It writes the chain's link in symbols once, as `chain.py`
-does for CasADi, and keeps everything else of `mtk/chain_mtk_array.jl`:
+`mtk/chain_mtk_link.jl` writes one link in symbols, as CasADi's `chain.py` does.
+It shares the chain topology and block solver with `mtk/chain_mtk_array.jl`.
+Run the sketch with the following command.
 
     julia --project=mtk mtk/chain_mtk_link.jl [masses] [block|klu]
 
@@ -49,9 +50,9 @@ small that costs little.
   (with `cse = true`) turns the pull and the block into Julia functions that take an `SVector` and
   return an `SVector` and an `SMatrix{3, 6}`. This runs once when the file is loaded, and does not
   depend on N.
-- **The rest is `mtk/chain_mtk_array.jl`:** the sparse pattern, the slot tables, the assembly of
-  the Jacobian, the `DAEFunction` and the block LU. The residual's loop over the links and the
-  Jacobian's loop call the generated functions in place of `link_geometry` and ForwardDiff.
+- The sketch shares the sparse pattern, slot tables and block LU with `mtk/chain_mtk_array.jl`.
+  It keeps the original streaming loop over generated link pulls and the default broadcast
+  lowering. The array benchmark uses two passes and enables broadcast fusion.
 
 This is CasADi's design in Julia: symbolic physics for one link, the wiring as data.
 

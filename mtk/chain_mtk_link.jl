@@ -6,10 +6,9 @@
 # The physics of one link (its pull per unit mass from the relative position and velocity, six
 # inputs) is a Symbolics expression. Symbolics differentiates it to its 3×6 Jacobian and
 # build_function turns both into Julia functions on SVectors. Only that one link is symbolic: the
-# wiring, the sparse pattern, the assembly of the Jacobian and the residual's loop over the links
-# are those of chain_mtk_array.jl, so the size of the symbolic work, and the compile time, do not
-# grow with N. MTK still sees D(velocity) ~ acceleration(position, velocity) with acceleration a
-# registered function, as in chain_mtk_array.jl.
+# wiring, sparse pattern and block solver are shared with chain_mtk_array.jl. The sketch keeps
+# the streaming force loop and default broadcast lowering. The symbolic work is independent
+# of the number of masses. MTK sees the acceleration as a registered array function.
 
 include(joinpath(@__DIR__, "chain_mtk_array.jl"))
 using ModelingToolkit.Symbolics: Symbolics, @variables, build_function
@@ -36,7 +35,7 @@ const SYMBOLIC_JACOBIAN = LINK_BUILD.value.jacobian_f
 @inline symbolic_pull(delta, velocity) = SYMBOLIC_PULL(vcat(delta, velocity))
 @inline symbolic_jacobian(delta, velocity) = SYMBOLIC_JACOBIAN(vcat(delta, velocity))
 
-# The loop of chain_mtk_array.jl's acceleration, with the generated pull.
+# Stream the generated pulls, carrying the previous one to the next mass.
 function link_acceleration(position, velocity)
     n = size(position, 1)
     result = similar(position)
